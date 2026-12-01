@@ -1,7 +1,11 @@
+import argparse
+import json
+from pathlib import Path
+from tempfile import mkdtemp
+
 import numpy as np
 from Clifford_circuit_operations import *
 from Readout_error_correction_functions import *
-import sys
 
 #####################################################################################################
 ## Error probability for single- and two-qubit gates
@@ -16,23 +20,38 @@ readout_error_1 = readout_error + 100 / 10000
 
 ## Generate the random circuit ensemble
 
-# The number of spins. We take n as an even integer
-n = int(sys.argv[1])
+parser = argparse.ArgumentParser(description="Simulate a noisy open-chain cluster state.")
+parser.add_argument("n", type=int, help="even number of qubits, from 2 to 50")
+parser.add_argument("mode", choices=["Both", "Exact", "Approx", "None"],
+                    help="readout correction to apply")
+parser.add_argument("--shots", type=int, help="shots per measurement setting (default: 3000 × n)")
+parser.add_argument("--seed", type=int, help="32-bit unsigned random seed")
+parser.add_argument("--output-dir", type=Path, help="new output directory (default: unique subdirectory of runs/)")
+args = parser.parse_args()
+n, Correct_Mode = args.n, args.mode
+if not 2 <= n <= len(single_qubit_error) or n % 2:
+    parser.error("n must be even and between 2 and 50")
+Num_ensemble = n * 3000 if args.shots is None else args.shots
+if Num_ensemble < 1:
+    parser.error("--shots must be positive")
+if args.seed is not None and not 0 <= args.seed < 2**32:
+    parser.error("--seed must be between 0 and 4294967295")
+seed = args.seed if args.seed is not None else int(np.random.SeedSequence().generate_state(1)[0])
+np.random.seed(seed)  # The tableau measurement routine shares NumPy's global generator.
 
-# The readout error correction mode, 
-# "Both" for the exact and approximate readout error correction
-# "Exact" for only the exact readout error correction
-# "Approx" for only the approximate readout error correction
-# "None" for no readout error correction
-Correct_Mode = sys.argv[2]
-
-# Check the input
-if ( np.all( np.isin(["Both" ,"Exact", "Approx", "None" ], Correct_Mode) == False ) == True ):
-    print( "Correction Mode Wrong! (Both, Exact, Approx, None)" )
-    exit()
-
-# Number of the random circuit ensemble
-Num_ensemble = n * 3000
+if args.output_dir is None:
+    Path("runs").mkdir(exist_ok=True)
+    output_dir = Path(mkdtemp(prefix="gme-", dir="runs"))
+else:
+    output_dir = args.output_dir
+    try:
+        output_dir.mkdir(parents=True)
+    except FileExistsError:
+        parser.error(f"output directory already exists: {output_dir}. Choose a new directory.")
+print(f"Output directory: {output_dir.resolve()}")
+parameters = {"schema_version": 1, "qubits": n, "mode": Correct_Mode, "shots_per_setting": Num_ensemble,
+              "seed": seed, "numpy_version": np.__version__}
+(output_dir / "run.json").write_text(json.dumps(parameters, indent=2) + "\n", encoding="utf-8")
 
 col_num = 3 # For "Exact" and "Approx" mode
 if (Correct_Mode == "Both"):
@@ -51,14 +70,8 @@ for flag in range(0, 2, 1): # k % 2 = flag
         # Generate the array indices for 1 value, flag = 0, 1, exact readout error correction
         one_index = one_index_func(n, flag)
     
-    for round_num in range(0, Num_ensemble):
-        if ( round_num % 1000 == 0 ): 
-            print( "{}: {}/{}".format(flag, round_num, Num_ensemble) )
-            
-            # Save the Intermediate states
-            file_name = "data/1D_cluster_state_n={}_{}mod2_{}".format(n, flag, Correct_Mode)
-            with open(file_name + ".csv", "a") as opt:
-                np.savetxt(opt, Stab_prod_arr[flag] / (round_num + 1) )
+    partial = output_dir / f"1D_cluster_state_n={n}_{flag}mod2_{Correct_Mode}.csv.partial"
+    for round_num in range(Num_ensemble):
         # A tableau consisting of binary variables xij , zij for all i ∈ {0, . . . , 2n}, 
         # j ∈ {0, . . ., n-1}, and ri for all i ∈ {0, . . ., 2n}
         Stab_mat = np.zeros([2*n+1, 2*n+1], dtype="int8")
@@ -74,7 +87,7 @@ for flag in range(0, 2, 1): # k % 2 = flag
         # Single-qubit noise channel
         operation_num_arr = []
         for a in range(0, n):
-            operation_num_arr.append( int( np.random.choice(4, 1, p=[1 - single_qubit_error[a], single_qubit_error[a]/3, single_qubit_error[a]/3, single_qubit_error[a]/3]) ) )
+            operation_num_arr.append( int( np.random.choice(4, p=[1 - single_qubit_error[a], single_qubit_error[a]/3, single_qubit_error[a]/3, single_qubit_error[a]/3]) ) )
         for a in range(0, n):
             Stab_mat = single_qubit_noise( Stab_mat, n, a, operation_num_arr[a] )
         #########################################################################################    
@@ -90,7 +103,7 @@ for flag in range(0, 2, 1): # k % 2 = flag
         # Two-qubit noise channel
         operation_num_arr = []
         for a in range(0, n-1):
-            operation_num_arr.append( int( np.random.choice(16, 1, p=[1 - two_qubit_error[a], two_qubit_error[a]/15, two_qubit_error[a]/15, two_qubit_error[a]/15, two_qubit_error[a]/15, two_qubit_error[a]/15, two_qubit_error[a]/15, two_qubit_error[a]/15, two_qubit_error[a]/15, two_qubit_error[a]/15, two_qubit_error[a]/15, two_qubit_error[a]/15, two_qubit_error[a]/15, two_qubit_error[a]/15, two_qubit_error[a]/15, two_qubit_error[a]/15] ) ) )
+            operation_num_arr.append( int( np.random.choice(16, p=[1 - two_qubit_error[a], two_qubit_error[a]/15, two_qubit_error[a]/15, two_qubit_error[a]/15, two_qubit_error[a]/15, two_qubit_error[a]/15, two_qubit_error[a]/15, two_qubit_error[a]/15, two_qubit_error[a]/15, two_qubit_error[a]/15, two_qubit_error[a]/15, two_qubit_error[a]/15, two_qubit_error[a]/15, two_qubit_error[a]/15, two_qubit_error[a]/15, two_qubit_error[a]/15] ) ) )
         for a in range(0, n-1):
             Stab_mat = two_qubit_noise( Stab_mat, n, a, a+1, operation_num_arr[a] )
 
@@ -105,7 +118,7 @@ for flag in range(0, 2, 1): # k % 2 = flag
             # Single-qubit noise channel, only for the even-site qubits
             operation_num_arr = []
             for a in range(0, n):
-                operation_num_arr.append( int( np.random.choice(4, 1, p=[1 - single_qubit_error[a], single_qubit_error[a]/3, single_qubit_error[a]/3, single_qubit_error[a]/3]) ) )
+                operation_num_arr.append( int( np.random.choice(4, p=[1 - single_qubit_error[a], single_qubit_error[a]/3, single_qubit_error[a]/3, single_qubit_error[a]/3]) ) )
             for a in range(0, n, 2):
                 Stab_mat = single_qubit_noise( Stab_mat, n, a, operation_num_arr[a] )
             # Measurement of qubit a in standard basis.
@@ -119,7 +132,7 @@ for flag in range(0, 2, 1): # k % 2 = flag
             # Single-qubit noise channel, only for the odd-site qubits
             operation_num_arr = []
             for a in range(0, n):
-                operation_num_arr.append( int( np.random.choice(4, 1, p=[1 - single_qubit_error[a], single_qubit_error[a]/3, single_qubit_error[a]/3, single_qubit_error[a]/3]) ) )
+                operation_num_arr.append( int( np.random.choice(4, p=[1 - single_qubit_error[a], single_qubit_error[a]/3, single_qubit_error[a]/3, single_qubit_error[a]/3]) ) )
             for a in range(1, n+1, 2):
                 Stab_mat = single_qubit_noise( Stab_mat, n, a, operation_num_arr[a] )
             # Measurement of qubit a in standard basis.
@@ -134,9 +147,9 @@ for flag in range(0, 2, 1): # k % 2 = flag
         operation_num_arr = []
         for a in range(0, n):
             if (Output[a] == 0): # p_0
-                operation_num_arr.append( int( np.random.choice(2, 1, p=[1 - readout_error_0[a], readout_error_0[a]]) ) )
+                operation_num_arr.append( int( np.random.choice(2, p=[1 - readout_error_0[a], readout_error_0[a]]) ) )
             if (Output[a] == 1): # p_1
-                operation_num_arr.append( int( np.random.choice(2, 1, p=[1 - readout_error_1[a], readout_error_1[a]]) ) )
+                operation_num_arr.append( int( np.random.choice(2, p=[1 - readout_error_1[a], readout_error_1[a]]) ) )
         Output = (Output + np.array(operation_num_arr)) % 2
         #####################################################
         # 2. Stabilizer product operators for (k % 2 = flag) sites, with readout errors, Stab_prod_arr[flag][1]
@@ -150,10 +163,13 @@ for flag in range(0, 2, 1): # k % 2 = flag
             # 4. Stabilizer product operators for (k % 2 = flag) sites, approximately correcting readout error by the factorization approximation, Stab_prod_arr[flag][-1]
             Stab_prod_arr[flag][-1] += Stab_prod_approx_correct_func( Output, n, flag, check_table )
         
-# Save the final results
-for flag in range(0, 2, 1): # k % 2 = flag
-    file_name = "data/1D_cluster_state_n={}_{}mod2_{}".format(n, flag, Correct_Mode)
-    with open(file_name + ".csv", "a") as opt:
-        np.savetxt(opt, Stab_prod_arr[flag] / Num_ensemble )
+        completed = round_num + 1
+        if completed % 1000 == 0 or completed == Num_ensemble:
+            print(f"Setting {flag}: {completed}/{Num_ensemble}")
+            with partial.open("a", encoding="ascii") as handle:
+                np.savetxt(handle, Stab_prod_arr[flag] / completed)
+
+for partial in output_dir.glob("*.csv.partial"):
+    partial.rename(partial.with_suffix(""))
 
 print(Stab_prod_arr / Num_ensemble)
